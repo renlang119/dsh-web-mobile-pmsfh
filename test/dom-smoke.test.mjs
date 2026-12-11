@@ -265,7 +265,7 @@ test('an empty workspace path falls back to the localized default name', async (
   const en = createApp({ workspaces })
   t.after(() => en.dom.window.close())
   await waitFor(() => en.document.querySelector('.ws-head'))
-  assert.equal(en.document.querySelector('.ws-name').textContent, 'default')
+  assert.equal(en.document.querySelector('.ws-name').textContent, 'Default workspace')
 
   const zh = createApp({ storage: { 'dsh-web-mobile-pmsfh:lang': 'zh' }, workspaces })
   t.after(() => zh.dom.window.close())
@@ -1755,8 +1755,8 @@ test('settings sheet lists the font entry above sign-out and re-renders in place
       ['0.875', 'radio', 'false', 'Small', '13.1px'],
       ['1', 'radio', 'true', 'Default', '15.0px'],
       ['1.125', 'radio', 'false', 'Large', '16.9px'],
-      ['1.25', 'radio', 'false', 'Larger', '18.8px'],
-      ['1.375', 'radio', 'false', 'Largest', '20.6px'],
+      ['1.25', 'radio', 'false', 'Extra large', '18.8px'],
+      ['1.375', 'radio', 'false', 'Extra extra large', '20.6px'],
     ],
   )
   assert.deepEqual(
@@ -1934,7 +1934,7 @@ test('saved font prefs apply at boot; anything outside the whitelist falls back 
   const dirty = [
     ['{"scale":1.07,"family":"comic"}', 'Default · 15.0px'],
     ['{"scale":"1.25","family":"serif"}', 'Default · 15.0px · Serif'],
-    ['{"scale":1.25,"family":"comic"}', 'Larger · 18.8px'],
+    ['{"scale":1.25,"family":"comic"}', 'Extra large · 18.8px'],
     ['{not json', 'Default · 15.0px'],
     ['[]', 'Default · 15.0px'],
     ['null', 'Default · 15.0px'],
@@ -2143,6 +2143,7 @@ test('picking a folder only stages the workspace; creating the session materiali
   assert.equal(createCalls(app).length, 0, 'picking a folder must not write a workspace yet')
   assert.match(app.document.querySelector('.sheet .cs-ws.active').textContent, /ubuntu/)
   assert.match(app.document.querySelector('.sheet .cs-perm.active').textContent, /Workspace Write/, 'permission defaults to workspace write')
+  assert.equal(app.document.querySelector('.sheet .cs-perm.active .ws-sub').textContent, 'Write inside the workspace and permitted temporary directories; operations outside the workspace require approval')
   assert.deepEqual(
     [...app.document.querySelectorAll('.sheet .cs-perm > div:first-child')].map((node) => node.textContent),
     ['Read Only', 'Workspace Write', 'Full access'],
@@ -2188,6 +2189,7 @@ test('a zh new-session sheet shows the three permission labels from the locale t
     ['仅可查看', '工作区内修改', '完全权限'],
     'zh permission labels come from the locale table verbatim',
   )
+  assert.equal(app.document.querySelector('.sheet .cs-perm.active .ws-sub').textContent, '可写入工作区与允许的临时目录；越界操作需审批')
   assert.deepEqual(app.errors, [])
 })
 

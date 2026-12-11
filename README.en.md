@@ -28,16 +28,16 @@ official code.
   (recency still orders within each tier), the preference stays in the local
   browser, and archiving a pinned session clears its pin, including archive
   updates synced from other devices; the search box above
-  the list filters sessions by title (searching overrides group folds without
-  rewriting the fold preference, and groups without matches are hidden
-  entirely); the header plus and the
-  empty-state button first ask whether to create a workspace or a session —
-  a new workspace picks its folder through an inline directory browser and is
-  created together with its session, while a new session only picks an existing
-  workspace; permission defaults to "Workspace Write" (Read Only / Workspace
-  Write / Full access; the Full access option carries the risk tone and
-  requires a risk confirmation, and a disabled create button states why); with
-  no workspace only the workspace path is offered
+  the list filters sessions by title (searching overrides group folds;
+  tapping a group header in search results does not rewrite the fold
+  preference, and groups without matches are hidden entirely); the header
+  plus and the empty-state button first ask whether to create a workspace or
+  a session — a new workspace picks its folder through an inline directory
+  browser and is created together with its session, while a new session only
+  picks an existing workspace; permission defaults to "Workspace Write" (Read
+  Only / Workspace Write / Full access; the Full access option carries the
+  risk tone and requires a risk confirmation, and a disabled create button
+  states why); with no workspace only the workspace path is offered
 - **Conversations**: streaming output, collapsible reasoning, a notice when
   context is compacted; markdown and code block rendering, stop while
   generating, queued messages stay visible, paginated history as you scroll up,
@@ -164,7 +164,7 @@ clone and run.
 dsh-web-mobile-pmsfh/
 ├─ lib/
 │  ├─ index.js        host half: static routes behind the login gate
-│  └─ html-locale.js  first-frame HTML title and lang
+│  └─ html-locale.js  first-frame HTML title and lang for both languages
 ├─ client/client.js   desktop client: redirect narrow screens to the mobile page
 ├─ mobile/            mobile page
 │  ├─ index.html
@@ -190,7 +190,7 @@ profile's layer stack:
 | --- | --- |
 | `lib/index.js` | Host half: static routes behind the DSH login gate — on 0.2.3 DSH authenticates the route and hands the admitted Peer to the handler; on 0.2.2 the handler falls back to the `connection.admit` check |
 | `lib/html-locale.js` | Host half: picks the first-frame HTML `lang` and title from `Accept-Language`, matching the page's own language choice |
-| `client/client.js` | Client half: bounces phones (coarse pointer, ≤ 768px) to the mobile page |
+| `client/client.js` | Client half: bounces narrow touch screens (coarse pointer, ≤ 768px) to the mobile page |
 | `mobile/` | The mobile page: a vanilla JS single-page app, no official frontend, no bundler |
 
 The mobile page talks to DSH exclusively through DSH's own wire protocol
