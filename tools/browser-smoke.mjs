@@ -15,11 +15,6 @@ import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright-core'
 
 const MOBILE_ROOT = fileURLToPath(new URL('../mobile/', import.meta.url))
-const APP_SOURCE = fs.readFileSync(path.join(MOBILE_ROOT, 'app.js'), 'utf8')
-const HAS_SVG_ICONS = APP_SOURCE.includes('function paperclipIcon')
-const HAS_ROW_ARIA = APP_SOURCE.includes("row.setAttribute('aria-label'")
-const HAS_SEARCH = APP_SOURCE.includes("el('input', 'search-input')")
-const HAS_THINKING = APP_SOURCE.includes('function refreshThinking')
 const MOUNT = '/dsh-web-mobile-pmsfh/'
 const results = []
 
@@ -250,7 +245,7 @@ async function runCase(browser, base, { label, viewport, scheme, empty = false }
       check(`${label} 列表地标`, lm.hd === 'banner' && lm.search === 'search' && lm.list === 'main', JSON.stringify(lm))
     }
 
-    if (HAS_ROW_ARIA && !empty) {
+    if (!empty) {
       const rowA11y = await page.evaluate(() => {
         const row = document.querySelector('.srow')
         const go = row && row.querySelector('.go')
@@ -297,7 +292,7 @@ async function runCase(browser, base, { label, viewport, scheme, empty = false }
         glyph.head ? `${glyph.head.w.toFixed(1)}×${glyph.head.h.toFixed(1)}` : 'missing')
     }
 
-    if (HAS_SEARCH && !empty) {
+    if (!empty) {
       // 搜索框：固定一行、触控高度达标，输入即过滤、清空复原。
       const search = page.locator('.search-input')
       check(`${label} 搜索框`, await search.count() === 1)
@@ -329,11 +324,7 @@ async function runCase(browser, base, { label, viewport, scheme, empty = false }
     }
 
     if (empty) {
-      if (HAS_SVG_ICONS) {
-        check(`${label} 空态图标`, await page.locator('.empty .big svg').count() === 1)
-      } else {
-        skip(`${label} 空态图标`, '当前源码还没有 SVG 图标')
-      }
+      check(`${label} 空态图标`, await page.locator('.empty .big svg').count() === 1)
       check(`${label} 空态主操作`, await page.locator('.empty-cta').count() === 1)
       check(`${label} console`, errors.length === 0, errors.join(' | '))
       return
@@ -361,18 +352,14 @@ async function runCase(browser, base, { label, viewport, scheme, empty = false }
     check(`${label} markdown 链接下划线`, mdProbe.deco === 'underline', mdProbe.deco || '(no link)')
     check(`${label} 会话地标与 log`, mdProbe.chatMain === 'main' && mdProbe.logRole === 'log' && mdProbe.logLive === 'off' && mdProbe.composerRole === 'region' && !!mdProbe.composerLabel, JSON.stringify(mdProbe))
 
-    if (HAS_SVG_ICONS) {
-      const attachIcon = await page.evaluate(() => {
-        const node = document.querySelector('.c-attach svg')
-        if (!node) return null
-        const box = node.getBoundingClientRect()
-        return { width: box.width, height: box.height }
-      })
-      check(`${label} 附件按钮图标`, !!attachIcon && attachIcon.width > 0 && attachIcon.height > 0,
-        attachIcon ? `${attachIcon.width}x${attachIcon.height}` : 'missing')
-    } else {
-      skip(`${label} 附件按钮图标`, '当前源码还没有 SVG 图标')
-    }
+    const attachIcon = await page.evaluate(() => {
+      const node = document.querySelector('.c-attach svg')
+      if (!node) return null
+      const box = node.getBoundingClientRect()
+      return { width: box.width, height: box.height }
+    })
+    check(`${label} 附件按钮图标`, !!attachIcon && attachIcon.width > 0 && attachIcon.height > 0,
+      attachIcon ? `${attachIcon.width}x${attachIcon.height}` : 'missing')
 
     // 触控 44×44（#34 复审-3）：命中区 = 元素 rect ∪ ::before 扩展区，在真实
     // Chromium 里量，不只量元素自身（伪元素不在 getBoundingClientRect 里）。
@@ -420,11 +407,7 @@ async function runCase(browser, base, { label, viewport, scheme, empty = false }
       }
     })
     check(`${label} 附件面板`, attach.count >= 2 && attach.minHeight >= 44, `${attach.count} 行 / 最低 ${attach.minHeight.toFixed(1)}px`)
-    if (HAS_SVG_ICONS) {
-      check(`${label} 附件面板图标`, attach.svgCount === attach.count && attach.svgMin > 0, `${attach.svgCount}/${attach.count} 行有 SVG`)
-    } else {
-      skip(`${label} 附件面板图标`, '当前源码还没有 SVG 图标')
-    }
+    check(`${label} 附件面板图标`, attach.svgCount === attach.count && attach.svgMin > 0, `${attach.svgCount}/${attach.count} 行有 SVG`)
     check(`${label} 附件面板无横向溢出`, (await overflow(page)) <= 1)
     await page.keyboard.press('Escape')
     await page.waitForSelector('.sheet', { state: 'detached', timeout: 5000 }).catch(() => {})
@@ -451,16 +434,12 @@ async function runCase(browser, base, { label, viewport, scheme, empty = false }
     await page.keyboard.press('Escape')
     await page.waitForSelector('.sheet', { state: 'detached', timeout: 5000 }).catch(() => {})
 
-    if (HAS_THINKING) {
-      await page.evaluate(() => window.__dshwm.dispatch(
-        'session/event',
-        { sessionId: 's1', event: { seq: 100, type: 'turn/start', time: Date.now(), data: {} } },
-      ))
-      await page.waitForTimeout(120)
-      check(`${label} 有历史后的新回合思考占位`, await page.locator('.thinking').count() === 1)
-    } else {
-      skip(`${label} 有历史后的新回合思考占位`, '当前源码还没有思考占位')
-    }
+    await page.evaluate(() => window.__dshwm.dispatch(
+      'session/event',
+      { sessionId: 's1', event: { seq: 100, type: 'turn/start', time: Date.now(), data: {} } },
+    ))
+    await page.waitForTimeout(120)
+    check(`${label} 有历史后的新回合思考占位`, await page.locator('.thinking').count() === 1)
 
     // 危险确认按钮：设置 → 退出登录。jsdom 不能模拟 prefers-color-scheme，
     // 级联用例只覆盖浅色；这里按当前 scheme 读真实计算值，暗色再钉实心底。
@@ -731,10 +710,6 @@ async function runNarrowCase(browser, base) {
 }
 
 async function runThinkingCase(browser, base) {
-  if (!HAS_THINKING) {
-    skip('390 light thinking', '当前源码还没有思考占位')
-    return
-  }
   const context = await browser.newContext({
     viewport: { width: 390, height: 844 },
     colorScheme: 'light',

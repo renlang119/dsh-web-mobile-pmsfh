@@ -847,6 +847,12 @@
       chat.cursor = typeof v.cursor === 'number' ? v.cursor : 0
       chat.hasMore = !!v.hasMore
       chat.projections = (v.projections && v.projections.values) || null
+      // Snapshot projections are the title source for a cold hash entry: the
+      // session list (and its titles cache) has not loaded in that path, and
+      // replayed session/title events are deliberately skipped.
+      if (chat.projections && typeof chat.projections.title === 'string' && chat.projections.title) {
+        state.titles[sid] = chat.projections.title
+      }
       if (chat.events.length) {
         var first = chat.events[0] && chat.events[0].event
         chat.baseSeq = first && typeof first.seq === 'number' ? first.seq : null
@@ -2905,6 +2911,27 @@
     }
     return out.join('\n')
   }
+  /** @param {any} content @returns {any[]} */
+  function fileBlocksOf(/** @type {any} */ content) {
+    if (!content || !content.length) return []
+    var out = []
+    for (var i = 0; i < content.length; i++) {
+      var b = content[i]
+      if (b && b.type === 'file') out.push(b)
+    }
+    return out
+  }
+  /** @param {any[]} files @returns {string} */
+  function userFileLabel(files) {
+    var names = []
+    for (var i = 0; i < files.length; i++) {
+      var b = files[i] || {}
+      var name = b.name || b.fileName || b.filename
+      if (typeof name === 'string' && name) names.push(name)
+    }
+    if (names.length) return names.join('\n')
+    return T.attachTitle
+  }
 
   // 【视图层】聊天渲染、流式折叠与滚动跟随
   // ── scroll follow (stick-to-bottom) ────────────────────────
@@ -3184,7 +3211,12 @@
         // #47-2: 历史重放不写实时态（标志与滚动跟随都归尾部真实状态）。
         if (!chat.replaying) chat.sawAssistantThisTurn = false
         var ut = textOfBlocks(d.content)
-        if (ut) {
+        var files = fileBlocksOf(d.content)
+        // A file-only prompt is valid from the composer (no text block); render
+        // its file blocks as a user row instead of dropping the whole turn.
+        var display = ut
+        if (files.length) display = (ut ? ut + '\n' : '') + userFileLabel(files)
+        if (display) {
           var en = chat.box.querySelector('.empty-note')
           if (en) {
             // #47-2: 空态行若正充当前插锚点（翻页/补 fold 批的首个节点），锚点先
@@ -3194,7 +3226,7 @@
           }
           var ts = typeof ev.time === 'number' ? ev.time : null
           if (ts != null) anchorTime(ts)
-          var ub = el('div', 'msg user', ut)
+          var ub = el('div', 'msg user', display)
           if (ts != null) ub.appendChild(el('span', 'mt', Time.fmtHM(ts)))
           logAppend(ub)
           if (!chat.replaying) maybeScroll(chat.box)
@@ -3967,6 +3999,7 @@
       var text = input.value.trim()
       var atts = attachList(sessionId)
       if (!text && !atts.length) return
+      var sentAtts = atts.slice()
       input.value = ''
       state.drafts[sessionId] = ''
       input.style.height = 'auto'
@@ -3985,8 +4018,14 @@
         content: content,
         clientTimeZone: tz,
       }).then(function () {
-        state.attachments[sessionId] = []
+        // 只摘掉本条消息带走的附件：回执到达前用户新加/移除的附件不能
+        // 被整体清空，否则新附件既没发送也从输入区消失。
+        var live = attachList(sessionId)
+        for (var ri = live.length - 1; ri >= 0; ri--) {
+          if (sentAtts.indexOf(live[ri]) >= 0) live.splice(ri, 1)
+        }
         paintAttachChips(sessionId)
+        if (chat && chat.id === sessionId) paintComposer()
       }).catch(function (e) {
         console.error('[prompt]', e)
         // 中止只取消客户端等待，不撤销服务端入队：服务端若已收下这条消息，重发会重复入队；

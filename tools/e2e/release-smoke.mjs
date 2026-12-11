@@ -179,15 +179,18 @@ async function checkAttachmentSheet(page) {
       const file = path.join(dir, 'release-smoke.txt')
       fs.writeFileSync(file, 'release smoke upload\n')
       try {
+        // 本会话可能已有同名/其他附件：先记数量，回包后必须新增一枚，
+        // 不能只靠“页面里存在这个名字”判断（release-smoke.txt 可重复使用）。
+        const beforeChips = await page.locator('.c-chip').count()
         const [chooser] = await Promise.all([
           page.waitForEvent('filechooser', { timeout: 5000 }),
           upload.click(),
         ])
         await chooser.setFiles(file)
-        await page.waitForFunction(() => {
+        await page.waitForFunction((before) => {
           const chips = [...document.querySelectorAll('.c-chip')]
-          return chips.some((node) => /release-smoke\.txt/.test(node.textContent || ''))
-        }, null, { timeout: 30000 })
+          return chips.length > before && chips.some((node) => /release-smoke\.txt/.test(node.textContent || ''))
+        }, beforeChips, { timeout: 30000 })
         check('upload', true, 'attachment chip rendered')
       } catch (error) {
         check('upload', false, error.message)
@@ -213,6 +216,8 @@ async function checkAttachmentSheet(page) {
   const empties = await page.locator('.sheet-empty').count()
   check('download sheet', files > 0 || empties > 0, `${files} files / ${empties} empty`)
   if (DOWNLOAD && files > 0) {
+    // 旧 toast 可能还在复用同一个节点：先清掉，避免读取上一次的文案。
+    await page.evaluate(() => { const oldToast = document.querySelector('.mtoast'); if (oldToast) oldToast.remove() })
     await page.locator('.sheet .sheet-item').first().click()
     await page.waitForSelector('.mtoast', { timeout: 10000 })
     const toast = await page.locator('.mtoast').innerText()
@@ -382,14 +387,17 @@ try {
     await checkModelSheet(page)
     await checkApprovalModal(page)
     if (SEND_MESSAGE) {
+      // 历史里本来就有 assistant 消息时，length > 0 会在点击前成立。
+      // 以点击前的数量为基线，必须出现一条新的助手消息才算发送/回复成功。
+      const beforeAssistant = await page.locator('.msg.assistant').count()
       await page.fill('.c-input', 'release smoke ping')
       await page.click('.c-send')
       await page.waitForFunction(
-        () => document.querySelectorAll('.msg.assistant').length > 0,
-        null,
+        (before) => document.querySelectorAll('.msg.assistant').length > before,
+        beforeAssistant,
         { timeout: 90000 },
       )
-      check('chat send', true)
+      check('chat send', true, `${beforeAssistant} -> ${await page.locator('.msg.assistant').count()}`)
     }
   }
 

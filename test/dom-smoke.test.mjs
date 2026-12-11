@@ -4535,3 +4535,191 @@ test('returning from a deep link with no history falls back to the list after th
   assert.equal(app.document.querySelector('.hd .back'), null, 'the chat header is gone')
   assert.deepEqual(app.errors, [])
 })
+
+
+/** Upload one small file through the real attach sheet; waits for a settled chip. */
+async function uploadSmokeFile(app, name) {
+  const realCreate = app.document.createElement.bind(app.document)
+  let picker = null
+  try {
+    app.document.createElement = (tag, ...rest) => {
+      const node = realCreate(tag, ...rest)
+      if (tag === 'input') { picker = node; node.click = () => {} }
+      return node
+    }
+    app.document.querySelector('.c-attach').click()
+    await waitFor(() => app.document.querySelector('.sheet .sheet-item'))
+    ;[...app.document.querySelectorAll('.sheet .sheet-item')].find((b) => b.textContent.includes('Add attachment')).click()
+    await waitFor(() => picker)
+  } finally {
+    app.document.createElement = realCreate
+  }
+  Object.defineProperty(picker, 'files', { value: [new app.window.File(['hello'], name)] })
+  picker.dispatchEvent(new app.window.Event('change'))
+  await waitFor(() => !app.document.querySelector('.c-chip-uploading') && app.document.querySelector('.c-chip .c-chip-x'))
+}
+
+test('a direct chat hash adopts the snapshot projection title', async (t) => {
+  const app = createApp()
+  t.after(() => app.dom.window.close())
+  await waitFor(() => app.document.querySelectorAll('.srow').length === 3)
+  // No list row for this id: mirrors a cold #/s/... entry, where state.byId and
+  // state.titles have not been populated by session/list.
+  app.window.history.replaceState(null, '', '#/s/deep-1')
+  app.window.dispatchEvent(new app.window.Event('hashchange'))
+  await waitFor(() => app.ws.sent.some((frame) => frame.streamId === 'sf-deep-1'))
+  app.ws.emit('sf-deep-1', {
+    type: 'snapshot',
+    header: { running: false },
+    cursor: 1,
+    hasMore: false,
+    projections: { values: { title: 'Deep Title' } },
+    records: [],
+  })
+  await waitFor(() => app.document.querySelector('.hd h1').textContent === 'Deep Title')
+  assert.equal(app.document.querySelector('.hd h1').textContent, 'Deep Title')
+  assert.deepEqual(app.errors, [])
+})
+
+test('sending an attachment clears its chip and repaints the send button', async (t) => {
+  const app = createApp({ rpc: {
+    '/api/fileUploads/upload': () => ({ receiptId: 'r1' }),
+    '/api/session/prompt': () => ({}),
+  } })
+  t.after(() => app.dom.window.close())
+  await waitFor(() => app.document.querySelectorAll('.srow').length === 3)
+  await openChat(app)
+  emitSnapshot(app, [])
+  await waitFor(() => app.document.querySelector('.c-attach'))
+  await uploadSmokeFile(app, 'attach-send.txt')
+  const send = app.document.querySelector('.c-send')
+  assert.equal(send.disabled, false, 'an attachment enables send')
+  send.click()
+  await waitFor(() => app.calls.some((call) => call.path.endsWith('/api/session/prompt')))
+  await waitFor(() => !app.document.querySelector('.c-chip') && send.disabled === true)
+  assert.equal(app.document.querySelector('.c-chip'), null)
+  assert.equal(send.disabled, true, 'empty composer is disabled after the receipt')
+  assert.deepEqual(app.errors, [])
+})
+
+test('an attachment added while the prompt is in flight is not discarded', async (t) => {
+  const app = createApp({ rpc: {
+    '/api/fileUploads/upload': (body) => ({ receiptId: body && body.payload && body.payload.args && body.payload.args.request.name || 'r' }),
+    '/api/session/prompt': () => ({}),
+  } })
+  t.after(() => app.dom.window.close())
+  await waitFor(() => app.document.querySelectorAll('.srow').length === 3)
+  await openChat(app)
+  emitSnapshot(app, [])
+  await waitFor(() => app.document.querySelector('.c-attach'))
+  await uploadSmokeFile(app, 'first.txt')
+  const realFetch = app.window.fetch.bind(app.window)
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  app.window.fetch = async (url, init) => {
+    if (String(url).endsWith('/api/session/prompt')) {
+      // Call the real fetch first so the request is recorded, then hold its
+      // response until the test has added the second attachment.
+      const response = realFetch(url, init)
+      await gate
+      return response
+    }
+    return realFetch(url, init)
+  }
+  app.document.querySelector('.c-send').click()
+  await waitFor(() => app.calls.some((call) => call.path.endsWith('/api/session/prompt')))
+  await uploadSmokeFile(app, 'second.txt')
+  release()
+  await waitFor(() => app.document.querySelector('.c-chip') && app.document.querySelector('.c-chip').textContent.includes('second.txt'))
+  assert.equal(app.document.querySelector('.c-chip').textContent.includes('first.txt'), false, 'sent chip is removed')
+  assert.equal(app.document.querySelector('.c-chip').textContent.includes('second.txt'), true, 'in-flight addition survives')
+  assert.deepEqual(app.errors, [])
+})
+
+test('a file-only user message renders as an attachment row', async (t) => {
+  const app = createApp()
+  t.after(() => app.dom.window.close())
+  await waitFor(() => app.document.querySelectorAll('.srow').length === 3)
+  await openChat(app)
+  emitSnapshot(app, [{
+    event: {
+      seq: 1,
+      type: 'user/message',
+      time: Date.now(),
+      data: { source: { kind: 'user' }, content: [{ type: 'file', receiptId: 'r1' }] },
+    },
+  }])
+  await waitFor(() => app.document.querySelectorAll('.msg.user').length === 1)
+  assert.equal(app.document.querySelector('.msg.user').textContent.includes('Attachments'), true)
+  assert.equal(app.document.querySelector('.empty-note'), null)
+  assert.deepEqual(app.errors, [])
+})
+
+test('pending list shows every unanswered request', async (t) => {
+  const app = createApp()
+  t.after(() => app.dom.window.close())
+  await waitFor(() => app.document.querySelectorAll('.srow').length === 3)
+  for (const [id, agentId] of [['e1', 's1'], ['e2', 's2']]) {
+    app.window.__dshwm.dispatch(
+      'approval/request',
+      { toolName: 'terminal_send', reason: id },
+      { clientId: 'client-1', eventId: id, agentId },
+    )
+  }
+  await waitFor(() => app.document.querySelector('.hd .pending').textContent.includes('2'))
+  app.document.querySelector('.hd .pending').click()
+  await waitFor(() => app.document.querySelectorAll('.sheet .sheet-item').length === 2)
+  assert.equal(app.document.querySelectorAll('.sheet .sheet-item').length, 2)
+  assert.deepEqual(app.errors, [])
+})
+
+test('removing a settled attachment disables send again', async (t) => {
+  const app = createApp({ rpc: { '/api/fileUploads/upload': () => ({ receiptId: 'r1' }) } })
+  t.after(() => app.dom.window.close())
+  await waitFor(() => app.document.querySelectorAll('.srow').length === 3)
+  await openChat(app)
+  emitSnapshot(app, [])
+  await waitFor(() => app.document.querySelector('.c-attach'))
+  await uploadSmokeFile(app, 'remove.txt')
+  app.document.querySelector('.c-chip-x').click()
+  await waitFor(() => !app.document.querySelector('.c-chip'))
+  assert.equal(app.document.querySelector('.c-send').disabled, true)
+  assert.deepEqual(app.errors, [])
+})
+
+test('a multipart workspace download reads the attachment part', async (t) => {
+  const app = createApp({ rpc: { 'workspaceFiles/list': () => ({ entries: [{ name: 'b.txt', type: 'file' }] }) } })
+  t.after(() => app.dom.window.close())
+  let downloaded = null
+  let url = ''
+  app.window.URL.createObjectURL = (blob) => { url = 'blob:multipart/' + blob.size; return url }
+  app.window.URL.revokeObjectURL = () => {}
+  app.window.HTMLAnchorElement.prototype.click = function () { downloaded = this.download }
+  await openChat(app)
+  emitSnapshot(app, msgRecords(1, 2), 's1', 2)
+  await waitFor(() => app.document.querySelector('.c-attach'))
+  const realFetch = app.window.fetch.bind(app.window)
+  app.window.fetch = async (path, init) => {
+    if (String(path).endsWith('/api/workspaceFiles/readBytes')) {
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: (key) => key.toLowerCase() === 'content-type' ? 'multipart/form-data; boundary=x' : null },
+        formData: async () => new Map([
+          ['metadata', JSON.stringify({ result: { ok: true, value: {} }, attachments: [{ part: 'file' }] })],
+          ['file', { arrayBuffer: async () => new Uint8Array([104, 105]).buffer }],
+        ]),
+      }
+    }
+    return realFetch(path, init)
+  }
+  app.document.querySelector('.c-attach').click()
+  await waitFor(() => app.document.querySelector('.sheet .sheet-item'))
+  ;[...app.document.querySelectorAll('.sheet .sheet-item')].find((b) => b.textContent.includes('Download')).click()
+  await waitFor(() => app.document.querySelector('.sheet .sheet-item'))
+  ;[...app.document.querySelectorAll('.sheet .sheet-item')].find((b) => b.textContent.includes('b.txt')).click()
+  await waitFor(() => downloaded === 'b.txt')
+  assert.equal(downloaded, 'b.txt')
+  assert.equal(url, 'blob:multipart/2')
+  assert.deepEqual(app.errors.filter((e) => !String(e).includes('[download]')), [])
+})
