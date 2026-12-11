@@ -189,7 +189,7 @@ profile's layer stack:
 | Part | Role |
 | --- | --- |
 | `lib/index.js` | Host half: static routes behind the DSH login gate — on 0.2.3 DSH authenticates the route and hands the admitted Peer to the handler; on 0.2.2 the handler falls back to the `connection.admit` check |
-| `lib/html-locale.js` | Host half: picks the first-frame HTML `lang` and title from `Accept-Language`, matching the page's own language choice |
+| `lib/html-locale.js` | Host half: picks the first-frame HTML `lang` and title from the saved language cookie when present, otherwise `Accept-Language`, matching the page's own language choice |
 | `client/client.js` | Client half: bounces narrow touch screens (coarse pointer, ≤ 768px) to the mobile page |
 | `mobile/` | The mobile page: a vanilla JS single-page app, no official frontend, no bundler |
 

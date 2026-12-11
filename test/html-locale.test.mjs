@@ -12,6 +12,10 @@ test('pickDocLang follows the highest-priority language', () => {
   assert.equal(pickDocLang('zh;q=0,en;q=0.5'), 'en')
   assert.equal(pickDocLang(undefined), 'zh')
   assert.equal(pickDocLang('*'), 'zh')
+  assert.equal(pickDocLang('en-US', 'dsh-web-mobile-pmsfh-lang=zh'), 'zh')
+  assert.equal(pickDocLang('zh-CN', 'dsh-web-mobile-pmsfh-lang=en'), 'en')
+  assert.equal(pickDocLang('en-US', 'dsh-web-mobile-pmsfh-lang=fr'), 'en')
+  assert.equal(pickDocLang('zh-CN', 'dsh-web-mobile-pmsfh-lang='), 'zh')
 })
 
 test('localizeHtml writes lang and title without touching the rest', () => {

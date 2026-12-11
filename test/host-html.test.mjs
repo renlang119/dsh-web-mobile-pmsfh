@@ -25,12 +25,13 @@ function createHarness() {
   return routes
 }
 
-function call(handler, acceptLanguage, ifNoneMatch) {
+function call(handler, acceptLanguage, ifNoneMatch, cookie) {
   const headers = {}
   let status = 0
   let body = ''
   const req = { headers: { 'accept-language': acceptLanguage } }
   if (ifNoneMatch) req.headers['if-none-match'] = ifNoneMatch
+  if (cookie) req.headers.cookie = cookie
   const res = {
     writeHead(code, values) {
       status = code
@@ -43,14 +44,14 @@ function call(handler, acceptLanguage, ifNoneMatch) {
   return handler(req, res).then(() => ({ status, headers, body }))
 }
 
-test('HTML route localises title and lang, and varies on Accept-Language', async () => {
+test('HTML route localises title and lang, and varies on language inputs', async () => {
   const routes = createHarness()
   const handler = routes.get('/dsh-web-mobile-pmsfh/')
   assert.ok(handler)
 
   const en = await call(handler, 'en-US,en;q=0.9')
   assert.equal(en.status, 200)
-  assert.equal(en.headers.vary, 'accept-language')
+  assert.equal(en.headers.vary, 'accept-language, cookie')
   assert.match(en.body, /<html lang="en">/)
   assert.match(en.body, /<title>Sessions · Mobile<\/title>/)
 
@@ -67,6 +68,15 @@ test('HTML route localises title and lang, and varies on Accept-Language', async
   const switched = await call(handler, 'zh-CN', en.headers.etag)
   assert.equal(switched.status, 200)
   assert.match(switched.body, /<title>会话 · 移动版<\/title>/)
+
+  // 显式选择过的语言优先于浏览器头；无效值回落到 Accept-Language。
+  const savedZh = await call(handler, 'en-US,en;q=0.9', undefined, 'dsh-web-mobile-pmsfh-lang=zh')
+  assert.equal(savedZh.status, 200)
+  assert.match(savedZh.body, /<title>会话 · 移动版<\/title>/)
+  const savedEn = await call(handler, 'zh-CN', undefined, 'other=1; dsh-web-mobile-pmsfh-lang=en')
+  assert.match(savedEn.body, /<title>Sessions · Mobile<\/title>/)
+  const bad = await call(handler, 'zh-CN', undefined, 'dsh-web-mobile-pmsfh-lang=fr')
+  assert.match(bad.body, /<title>会话 · 移动版<\/title>/)
 })
 
 test('the real shell keeps its body and gets the selected title', async () => {

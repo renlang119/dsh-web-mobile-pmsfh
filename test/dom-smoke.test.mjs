@@ -4723,3 +4723,79 @@ test('a multipart workspace download reads the attachment part', async (t) => {
   assert.equal(url, 'blob:multipart/2')
   assert.deepEqual(app.errors.filter((e) => !String(e).includes('[download]')), [])
 })
+
+
+test('malformed workspace arrays do not erase the visible list', async (t) => {
+  const app = createApp()
+  t.after(() => app.dom.window.close())
+  await waitFor(() => app.document.querySelectorAll('.srow').length === 3)
+  const heads = () => app.document.querySelectorAll('.ws-head').length
+  const groupOf = (title) => {
+    const row = [...app.document.querySelectorAll('.srow')].find((r) => r.textContent.includes(title))
+    const group = row && row.closest('.ws-group')
+    return group ? group.querySelector('.ws-head').textContent.trim() : '(none)'
+  }
+  app.ws.emit('ws', { type: 'baseline', value: { items: 'oops', archivedSessionIds: ARCHIVED } })
+  await sleep(80)
+  assert.equal(heads(), 3, 'bad items do not clear the workspace list')
+  assert.equal(app.document.querySelectorAll('.srow').length, 3)
+  app.ws.emit('ws', { type: 'baseline', value: { items: WORKSPACES, archivedSessionIds: 'oops' } })
+  await sleep(80)
+  assert.equal([...app.document.querySelectorAll('.srow')].some((r) => r.textContent.includes('Archived')), false, 'bad archivedSessionIds keeps the archive set')
+  app.ws.emit('ws', { type: 'upsert', workspace: { workspaceId: 'w1', title: 'W One', path: '/w1', sessionIds: 'oops' } })
+  await sleep(700)
+  assert.match(groupOf('Alpha'), /W One/, 'bad sessionIds keep the old workspace membership')
+  app.ws.emit('ws', { type: 'archived', archivedSessionIds: 'oops' })
+  await sleep(80)
+  assert.equal([...app.document.querySelectorAll('.srow')].some((r) => r.textContent.includes('Archived')), false, 'bad archive set does not unhide archived sessions')
+  assert.deepEqual(app.errors, [])
+})
+
+test('a malformed session list response shows the error state instead of emptying the list', async (t) => {
+  const app = createApp({ rpc: { '/api/session/list': () => ({ items: 'oops' }) } })
+  t.after(() => app.dom.window.close())
+  await waitFor(() => app.document.querySelector('.err'))
+  assert.equal(app.document.querySelector('.err').textContent.includes('Load failed'), true)
+  assert.equal(app.document.querySelectorAll('.srow').length, 0)
+  assert.deepEqual(app.errors.filter((e) => !String(e).includes('[list]')), [])
+})
+
+test('removed sessions and workspaces prune local preferences', async (t) => {
+  const app = createApp({ storage: {
+    'dsh-web-mobile-pmsfh:pinned': JSON.stringify(['s1', 's2']),
+    'dsh-web-mobile-pmsfh:collapsed': JSON.stringify(['w1', 'ungrouped']),
+  } })
+  t.after(() => app.dom.window.close())
+  await waitFor(() => app.document.querySelectorAll('.srow').length === 3)
+  app.window.__dshwm.dispatch('api-session/removed', ['s1'])
+  await waitFor(() => {
+    const raw = app.window.localStorage.getItem('dsh-web-mobile-pmsfh:pinned')
+    return raw === JSON.stringify(['s2'])
+  })
+  app.ws.emit('ws', { type: 'remove', workspaceId: 'w1' })
+  await waitFor(() => {
+    const raw = app.window.localStorage.getItem('dsh-web-mobile-pmsfh:collapsed')
+    return raw === JSON.stringify(['ungrouped'])
+  })
+  assert.deepEqual(app.errors, [])
+})
+
+test('a session without updatedAt renders no time meta and no NaN', async (t) => {
+  const sessions = [{ sessionId: 'no-time', blank: false, projections: { values: { title: 'No Time' } } }]
+  const app = createApp({ sessions })
+  t.after(() => app.dom.window.close())
+  await waitFor(() => app.document.querySelectorAll('.srow').length === 1)
+  const row = app.document.querySelector('.srow')
+  assert.equal(row.querySelector('.m'), null)
+  assert.equal(row.getAttribute('aria-label'), 'No Time')
+  assert.equal(row.textContent.includes('NaN'), false)
+  assert.deepEqual(app.errors, [])
+})
+
+test('an explicit saved language seeds the host first-frame cookie', async (t) => {
+  const app = createApp({ storage: { 'dsh-web-mobile-pmsfh:lang': 'en' } })
+  t.after(() => app.dom.window.close())
+  await waitFor(() => app.document.querySelector('.hd h1'))
+  assert.match(app.document.cookie, /(?:^|;\s*)dsh-web-mobile-pmsfh-lang=en(?:;|$)/)
+  assert.deepEqual(app.errors, [])
+})

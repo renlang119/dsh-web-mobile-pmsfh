@@ -319,7 +319,7 @@ test('HTML response keeps CSP, nosniff and the language vary', async () => {
   assert.match(res.headers['content-security-policy'], /style-src 'self';/)
   assert.doesNotMatch(res.headers['content-security-policy'], /unsafe-inline/)
   assert.equal(res.headers['x-content-type-options'], 'nosniff')
-  assert.equal(res.headers.vary, 'accept-language')
+  assert.equal(res.headers.vary, 'accept-language, cookie')
   assert.match(res.body, /<html lang="en">/)
 })
 

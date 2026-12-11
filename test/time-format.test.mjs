@@ -59,6 +59,15 @@ test('relTime buckets by minute, hour and day boundaries', () => {
   assert.equal(relTime(NOW - 3 * DAY), '3 天前', '多天按整天向下取整')
 })
 
+test('relTime returns an empty label for missing or non-numeric timestamps', () => {
+  const { relTime } = loadTime({ zh: false, nowMs: NOW })
+  assert.equal(relTime(undefined), '')
+  assert.equal(relTime(null), '')
+  assert.equal(relTime('yesterday'), '')
+  assert.equal(relTime(NaN), '')
+  assert.equal(relTime(Infinity), '')
+})
+
 test('relTime thresholds are 1 minute, 60 minutes and 24 hours exactly', () => {
   const { relTime } = loadTime({ zh: false, nowMs: NOW })
   // 边界两侧各差一秒，档位必须不同——阈值放宽或收紧都会挂红。

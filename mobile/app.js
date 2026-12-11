@@ -53,10 +53,24 @@
   // 改写形态会让那条防线失效。
   var I18n = (function () {
     var LANG_KEY = 'dsh-web-mobile-pmsfh:lang'
+    var LANG_COOKIE = 'dsh-web-mobile-pmsfh-lang'
     var savedLang = null
     try { savedLang = localStorage.getItem(LANG_KEY) } catch (e) {}
-    var zh = savedLang === 'en' ? false
-      : savedLang === 'zh' ? true
+    // The host renders the first frame before app.js runs, so it cannot read
+    // localStorage. Mirror an explicit choice into a same-origin cookie and
+    // let the host prefer it; cookie is also a fallback when localStorage was
+    // cleared after a previous choice.
+    var cookieLang = null
+    try {
+      var cm = document.cookie.match(/(?:^|;\s*)dsh-web-mobile-pmsfh-lang=(zh|en)(?:;|$)/)
+      if (cm) cookieLang = cm[1]
+    } catch (e) {}
+    var preferred = savedLang === 'en' || savedLang === 'zh' ? savedLang : cookieLang
+    if ((savedLang === 'zh' || savedLang === 'en') && savedLang !== cookieLang) {
+      try { document.cookie = LANG_COOKIE + '=' + savedLang + '; Path=/; Max-Age=31536000; SameSite=Lax' } catch (e) {}
+    }
+    var zh = preferred === 'en' ? false
+      : preferred === 'zh' ? true
       : (navigator.language || 'zh').toLowerCase().indexOf('zh') === 0
     // index.html 静态标记是 zh-CN 兜底；运行时随语言包对齐，让标签页标题与
     // 读屏发音规则和界面语言一致。
@@ -808,7 +822,7 @@
    * @returns {any[]}
    */
   function mergeSnapshotEvents(prev, records, cursor) {
-    var list = records || []
+    var list = Array.isArray(records) ? records : []
     // 没有切点就判断不了哪些是快照之后的实时事件；猜错会把旧事件叠一遍，
     // 宁可只信快照。
     if (typeof cursor !== 'number') return list
@@ -894,19 +908,25 @@
     // 归档集，只标记基线已到，避免一次坏帧把工作区清空（#37-5）。items 为空数组
     // 是合法状态（用户删光了），照常应用。
     if (b == null) { state.wsReady = true; return }
-    state.workspaces = b.items || []
+    // 非数组 items / archivedSessionIds 同样按坏帧处理：不覆盖当前状态。
+    if (!Array.isArray(b.items)) { state.wsReady = true; return }
+    if (b.archivedSessionIds !== undefined && !Array.isArray(b.archivedSessionIds)) {
+      state.wsReady = true; return
+    }
+    state.workspaces = b.items
     state.archived = Object.create(null)
-    var ids = (b && b.archivedSessionIds) || []
+    var ids = b.archivedSessionIds || []
     for (var i = 0; i < ids.length; i++) state.archived[ids[i]] = true
     pruneArchivedPins()
     rebuildMemberOf()
+    pruneCollapsedWorkspaces()
     state.wsReady = true
   }
   function rebuildMemberOf() {
     state.memberOf = Object.create(null)
     for (var wi = 0; wi < state.workspaces.length; wi++) {
       var ws = state.workspaces[wi]
-      var ids = ws.sessionIds || []
+      var ids = Array.isArray(ws.sessionIds) ? ws.sessionIds : []
       for (var si = 0; si < ids.length; si++) state.memberOf[ids[si]] = ws.workspaceId
     }
     // 本页刚建、服务端投影尚未包含的会话保留本地归属（#38-2）：出现在任一投影或
@@ -938,13 +958,22 @@
       if (!w || typeof w.workspaceId !== 'string' || !w.workspaceId) return
       var at = -1
       for (var i = 0; i < state.workspaces.length; i++) if (state.workspaces[i].workspaceId === w.workspaceId) at = i
-      if (at >= 0) state.workspaces[at] = w
-      else state.workspaces.push(w)
-      rebuildMemberOf(); scheduleRefresh(true); return
+      if (at >= 0) {
+        // 部分 upsert 可能不带 sessionIds；保留旧归属，坏值同样不覆盖。
+        var old = state.workspaces[at]
+        if (!Array.isArray(w.sessionIds)) {
+          w = Object.assign({}, w, { sessionIds: Array.isArray(old.sessionIds) ? old.sessionIds : [] })
+        }
+        state.workspaces[at] = w
+      } else {
+        if (!Array.isArray(w.sessionIds)) w = Object.assign({}, w, { sessionIds: [] })
+        state.workspaces.push(w)
+      }
+      rebuildMemberOf(); pruneCollapsedWorkspaces(); scheduleRefresh(true); return
     }
     if (v.type === 'remove') {
       state.workspaces = state.workspaces.filter(function (x) { return x.workspaceId !== v.workspaceId })
-      rebuildMemberOf(); scheduleRefresh(true); return
+      rebuildMemberOf(); pruneCollapsedWorkspaces(); scheduleRefresh(true); return
     }
     if (v.type === 'order') {
       // 畸形帧防御：缺 workspaceIds 时在 onmessage 回调里抛 TypeError（#37-3）。
@@ -955,8 +984,10 @@
       scheduleRefresh(true); return
     }
     if (v.type === 'archived') {
+      // 非数组归档集是坏帧：保留当前归档集，不能把已归档会话放回列表。
+      if (!Array.isArray(v.archivedSessionIds)) return
       state.archived = Object.create(null)
-      var ids = v.archivedSessionIds || []
+      var ids = v.archivedSessionIds
       for (var ai = 0; ai < ids.length; ai++) state.archived[ids[ai]] = true
       pruneArchivedPins()
       scheduleRefresh(true); return
@@ -1020,6 +1051,7 @@
   var Time = (function () {
     /** @param {number} ts @returns {string} */
     function relTime(ts) {
+      if (typeof ts !== 'number' || !isFinite(ts)) return ''
       var diff = Date.now() - ts
       var m = Math.floor(diff / 60000)
       if (m < 1) return T.justNow
@@ -1098,6 +1130,18 @@
       for (var k in state.collapsed) if (state.collapsed[k]) keys.push(k)
       localStorage.setItem(COLLAPSE_KEY, JSON.stringify(keys))
     } catch (e) {}
+  }
+  // 工作区删除/基线更新后清掉已不存在的工作区折叠键；ungrouped 是特殊桶，
+  // 不随工作区列表变化。
+  function pruneCollapsedWorkspaces() {
+    var allowed = Object.create(null)
+    for (var i = 0; i < state.workspaces.length; i++) allowed[state.workspaces[i].workspaceId] = true
+    allowed.ungrouped = true
+    var changed = false
+    for (var k in state.collapsed) {
+      if (!allowed[k]) { delete state.collapsed[k]; changed = true }
+    }
+    if (changed) saveCollapsed()
   }
   loadCollapsed()
 
@@ -1579,7 +1623,10 @@
   /** @param {string} id */
   function setUiLang(id) {
     if ((zh ? 'zh' : 'en') === id) return // 已是生效语言：不写存档、不重载
-    try { localStorage.setItem(LANG_KEY, id) } catch (e) { return }
+    try { localStorage.setItem(LANG_KEY, id) } catch (e) {}
+    // The server reads this cookie for the next first frame; localStorage alone
+    // is invisible until app.js runs.
+    try { document.cookie = 'dsh-web-mobile-pmsfh-lang=' + id + '; Path=/; Max-Age=31536000; SameSite=Lax' } catch (e) {}
     location.reload()
   }
 
@@ -1784,7 +1831,8 @@
     // 会话列表走一元 RPC。工作区流失败只表现为「全在未分组」，列表照出。
     Rpc.rpc('session.list', {}).then(function (/** @type {SessionListResult} */ v) {
       if (state.view !== 'list') return // a chat opened mid-flight; never stomp it
-      state.sessions = (v && v.items) || []
+      if (!v || !Array.isArray(v.items)) throw new Error('invalid session list')
+      state.sessions = v.items
       state.byId = Object.create(null)
       for (var i = 0; i < state.sessions.length; i++) {
         var s = state.sessions[i]
@@ -2121,26 +2169,31 @@
               row.appendChild(el('span', 'dot' + (s.running ? ' run' : '')))
               var body = el('span', 'body')
               body.appendChild(el('div', 't', sessionTitle(s)))
-              // #41-2：标题与时间之间的分隔是 white-space:pre 的空格 span——
-              // flex 容器不渲染纯空白文本节点（不生成匿名 item），空格自己占
-              // 一个 item 才保得住可见宽度；textContent 不变，可见文本仍是
-              // 「标题 时间」，与空格分隔的 aria-label 逐字一致（axe 的
-              // mismatch 以此为准）。
-              body.appendChild(el('span', 't-sep', ' '))
               // meta 尾缀与「运行中」同款：置顶档在时间后追加，读屏的可访问
               // 名称随之逐段断开（标题、分隔、时间、运行中、置顶）。
-              var meta = Time.relTime(s.updatedAt)
-                + (s.running ? ' · ' + T.running : '')
-                + (state.pinned[s.sessionId] ? ' · ' + T.pinnedMeta : '')
-              body.appendChild(el('div', 'm', meta))
+              var metaParts = []
+              var rel = Time.relTime(s.updatedAt)
+              if (rel) metaParts.push(rel)
+              if (s.running) metaParts.push(T.running)
+              if (state.pinned[s.sessionId]) metaParts.push(T.pinnedMeta)
+              var meta = metaParts.join(' · ')
+              if (meta) {
+                // #41-2：标题与时间之间的分隔是 white-space:pre 的空格 span——
+                // flex 容器不渲染纯空白文本节点（不生成匿名 item），空格自己占
+                // 一个 item 才保得住可见宽度；textContent 不变，可见文本仍是
+                // 「标题 时间」，与空格分隔的 aria-label 逐字一致（axe 的
+                // mismatch 以此为准）。
+                body.appendChild(el('span', 't-sep', ' '))
+                body.appendChild(el('div', 'm', meta))
+              }
               row.appendChild(body)
               var go = el('span', 'go', '⋯')
               go.setAttribute('aria-hidden', 'true')
               row.appendChild(go)
               // S16: 可见文本里标题与时间并排一行「Alpha 刚刚」（#41-2），读屏按
               // 可访问名称播报；running/置顶缀仍在 aria-label 与可见文本的 meta
-              // 尾部同步出现。
-              row.setAttribute('aria-label', sessionTitle(s) + ' ' + meta)
+              // 尾部同步出现。没有时间时不留悬空分隔符。
+              row.setAttribute('aria-label', sessionTitle(s) + (meta ? ' ' + meta : ''))
               row.addEventListener('click', function () {
                 if (rowLp.wasFired()) return // long-press already acted
                 location.hash = '#/s/' + encodeURIComponent(s.sessionId)
@@ -3620,7 +3673,7 @@
       maxMessages: 20,
     }).then(function (v) {
       if (chat !== me) return
-      var older = (v && v.records) || []
+      var older = Array.isArray(v && v.records) ? v.records : []
       if (older.length) {
         var ownedMeasure = !chat.log.classList.contains('measure')
         chat.log.classList.add('measure')
@@ -4984,8 +5037,8 @@
     scheduleRefresh()
   })
   // removed 的参数是 sessionId 字符串（宿主签名 'api-session/removed'(sessionId)）。
-  // 命中的会话清理本页缓存（#38-5）：标题、草稿、上传占位、附件与创建登记；collapsed
-  // 是 localStorage 偏好、量小，维持现状。
+  // 命中的会话清理本页缓存（#38-5）：标题、草稿、上传占位、附件、创建登记与
+  // 本机置顶；collapsed 是工作区键，在工作区 remove/基线更新时另行清理。
   onMux('api-session/removed', function (args) {
     var id = args && args[0]
     if (typeof id === 'string' && id) {
@@ -4994,6 +5047,7 @@
       delete state.uploads[id]
       delete state.attachments[id]
       delete state.createdHere[id]
+      if (state.pinned[id]) { delete state.pinned[id]; savePinned() }
       // 当前打开的会话被删（多半是另一设备）：follow 流只会走错误态、重试也会失败，
       // 回列表并说明原因（#38-7）。
       if (chat && chat.id === id && state.view === 'chat') {
