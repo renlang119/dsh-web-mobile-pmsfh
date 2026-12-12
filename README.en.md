@@ -40,7 +40,7 @@ official code.
   states why); with no workspace only the workspace path is offered
 - **Conversations**: streaming output, collapsible reasoning, a notice when
   context is compacted; markdown and code block rendering, stop while
-  generating, queued messages stay visible, paginated history as you scroll up,
+  generating, paginated history as you scroll up,
   stick to the bottom with a one-tap return; the empty-conversation note sits
   centered in the message area
 - **Attachments**: pick files on the device, upload for a receipt, and send them
@@ -316,6 +316,8 @@ plugin adapts (see Compatibility).
   aborts that turn, so it must be started again
 - Attachments use the official conversation attachment channel and are not
   written to the workspace; workspace files are read-only
+- While a turn is running the send button becomes Stop; the next message waits
+  until the turn ends, and the page does not show queue depth
 - The plugin consumes DSH-internal endpoints with no stability promise: an
   endpoint signature change breaks the affected features until the plugin
   adapts
