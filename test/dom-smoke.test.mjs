@@ -3135,6 +3135,7 @@ test('a non-empty custom answer unlocks submit on optioned questions', async (t)
 
   const okBtn = app.document.querySelector('.sheet-actions .btn-primary')
   const input = app.document.querySelector('.q-custom')
+  assert.equal(input.getAttribute('aria-label'), 'Other (type your own)')
   assert.equal(okBtn.disabled, true, 'starts disabled with no pick and no custom text')
 
   input.value = 'boot from the rescue image'
@@ -3722,10 +3723,15 @@ test('a reply whose body never finishes is cut off at the timeout and said once'
   app.document.querySelector('.c-attach').click()
   await waitFor(() => app.document.querySelector('.sheet .sheet-item'))
   ;[...app.document.querySelectorAll('.sheet .sheet-item')].find((b) => b.textContent.includes('Download')).click()
+  assert.match(app.document.querySelector('.sheet').textContent, /Loading|加载中/, 'the file panel shows a loading state first')
   await waitFor(() => bodyStarted === 1)
   await sleep(80)
   assert.deepEqual(toasts, ['Request timed out, please retry'], 'the body-stage abort carries the timeout marker: one toast, no second one from the catch')
-  assert.equal(app.document.querySelector('.sheet'), null)
+  // 文件列表现在先开 loading 面板；失败保留错误与重试，而不是静默关掉。
+  const sheet = app.document.querySelector('.sheet')
+  assert.ok(sheet, 'the loading sheet stays for the failure')
+  assert.match(sheet.textContent, /Download failed|下载失败/)
+  assert.ok(sheet.querySelector('.model-err-retry'), 'the failure offers retry')
 })
 
 test('malformed workspace and snapshot frames are ignored instead of throwing', async (t) => {
@@ -3822,6 +3828,7 @@ test('a failed rename keeps the form and re-enables save', async (t) => {
   ;[...app.document.querySelectorAll('.sheet .sheet-item')].find((b) => b.textContent.includes('Rename workspace')).click()
   await waitFor(() => app.document.querySelector('.sheet input'))
   const input = app.document.querySelector('.sheet input')
+  assert.equal(input.getAttribute('aria-label'), 'Rename workspace')
   input.value = 'Renamed'
   input.dispatchEvent(new app.window.Event('input', { bubbles: true }))
   const save = [...app.document.querySelectorAll('.sheet-actions button')].find((b) => !b.textContent.includes('Cancel'))
@@ -4798,4 +4805,54 @@ test('an explicit saved language seeds the host first-frame cookie', async (t) =
   await waitFor(() => app.document.querySelector('.hd h1'))
   assert.match(app.document.cookie, /(?:^|;\s*)dsh-web-mobile-pmsfh-lang=en(?:;|$)/)
   assert.deepEqual(app.errors, [])
+})
+
+
+test('the jump button re-anchors above a tall composer', async (t) => {
+  const app = createApp()
+  t.after(() => app.dom.window.close())
+  await waitFor(() => app.document.querySelectorAll('.srow').length === 3)
+  await openChat(app)
+  emitSnapshot(app, [])
+  await waitFor(() => app.document.querySelector('.c-input'))
+  const composer = app.document.querySelector('.composer')
+  const jump = app.document.querySelector('.jump-wrap')
+  composer.getBoundingClientRect = () => ({ top: 400, bottom: 600, left: 0, right: 320, width: 320, height: 200 })
+  app.window.dispatchEvent(new app.window.Event('resize'))
+  await sleep(20)
+  const expected = app.document.documentElement.clientHeight - 400 + 8
+  assert.equal(jump.style.bottom, expected + 'px')
+  assert.notEqual(jump.style.bottom, '102px')
+})
+
+test('open sheets re-anchor to the visual viewport', async (t) => {
+  const app = createApp()
+  t.after(() => app.dom.window.close())
+  await waitFor(() => app.document.querySelectorAll('.srow').length === 3)
+  Object.defineProperty(app.window, 'visualViewport', {
+    configurable: true,
+    value: { height: 400, offsetTop: 20, addEventListener() {}, removeEventListener() {} },
+  })
+  app.document.querySelector('.hd button[aria-label="Settings"]').click()
+  await waitFor(() => app.document.querySelector('.sheet'))
+  const mask = app.document.querySelector('.mask')
+  const sheet = app.document.querySelector('.sheet')
+  assert.equal(mask.style.top, '20px')
+  assert.equal(mask.style.height, '400px')
+  assert.equal(mask.style.bottom, 'auto')
+  assert.equal(sheet.style.maxHeight, '288px')
+})
+
+test('composer and pending controls expose accessible labels', async (t) => {
+  const app = createApp()
+  t.after(() => app.dom.window.close())
+  await waitFor(() => app.document.querySelectorAll('.srow').length === 3)
+  await openChat(app)
+  emitSnapshot(app, [])
+  await waitFor(() => app.document.querySelector('.c-input'))
+  assert.equal(app.document.querySelector('.c-input').getAttribute('aria-label'), 'Message the agent')
+  app.window.__dshwm.dispatch('approval/request', { toolName: 'terminal_send', reason: 'label test' }, { clientId: 'c', eventId: 'label-1', agentId: 's1' })
+  await waitFor(() => app.document.querySelector('.hd .pending'))
+  assert.equal(app.document.querySelector('.hd .pending').textContent, 'Pending 1')
+  assert.equal(app.document.querySelector('.hd .pending').getAttribute('aria-label'), 'Pending 1')
 })

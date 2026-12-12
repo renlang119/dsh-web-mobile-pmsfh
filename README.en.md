@@ -273,9 +273,9 @@ plugin adapts (see Compatibility).
   refresh on their own. The CSP is deliberately not widened to explicit
   `ws:` / `wss:` (that would allow any host); users on affected systems
   should update their browser
-- Remote images in replies render as plain links (`img-src` only allows
-  `self` and `data:`): `![](https://…)` becomes a tappable link instead of
-  a loaded image, so tracking pixels cannot leak the visitor IP to
+- Images in replies are never loaded: remote images render as plain links
+  (`img-src` only allows `self` and `data:`), while same-origin/data images
+  stay as raw markdown text; tracking pixels cannot leak the visitor IP to
   third-party image hosts
 
 ## Self-check & Troubleshooting

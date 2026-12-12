@@ -436,11 +436,12 @@
       // Defence in depth: only web/mail links may become anchors/images.
       md.validateLink = /** @param {*} url @returns {boolean} */ function (url) { return /^(https?:|mailto:)/i.test(String(url || '')) }
       // 外链图片不当图片加载：回复里的 ![](https://…) 会变成可点的链接，避免
-      // 追踪像素暴露访问者 IP（CSP 的 img-src 只放行 self 与 data:）。
+      // 追踪像素暴露访问者 IP。validateLink 已拒掉同源/data 图片；这里对
+      // 任何非 http(s) 图片也返回空串，保证不会出现裸 <img>。
       md.renderer.rules.image = function (/** @type {any} */ tokens, /** @type {any} */ idx, /** @type {any} */ options, /** @type {any} */ env, /** @type {any} */ self) {
         var token = tokens[idx]
         var src = token.attrGet('src') || ''
-        if (!/^https?:/i.test(src)) return self.renderToken(tokens, idx, options)
+        if (!/^https?:/i.test(src)) return ''
         var alt = self.renderInlineAsText(token.children || [], options, env)
         return '<a href="' + md.utils.escapeHtml(src) + '" target="_blank" rel="noopener noreferrer">' + md.utils.escapeHtml(alt || src) + '</a>'
       }
@@ -1262,8 +1263,9 @@
     var pend = el('button', 'pending')
     var pendN = pendingItems().length
     pend.hidden = pendN === 0
-    pend.textContent = T.pending + (pendN ? ' ' + pendN : '')
-    pend.setAttribute('aria-label', T.pendingAria)
+    var pendLabel = T.pending + (pendN ? ' ' + pendN : '')
+    pend.textContent = pendLabel
+    pend.setAttribute('aria-label', pendLabel)
     pend.addEventListener('click', openPendingSheet)
     hd.appendChild(pend)
     if (opts.refresh) {
@@ -2333,6 +2335,7 @@
     sheet.appendChild(el('div', 'sheet-title', T.wsRename))
     var inp = el('input', 'q-custom')
     inp.value = ws.title || ''
+    inp.setAttribute('aria-label', T.wsRename)
     sheet.appendChild(inp)
     var acts = el('div', 'sheet-actions')
     var cancel = el('button', 'btn-ghost', T.cancel)
@@ -2728,6 +2731,7 @@
           nfForm = el('div', 'dir-newform')
           var inp = el('input', 'q-custom')
           inp.placeholder = T.dirNewFolder
+          inp.setAttribute('aria-label', T.dirNewFolder)
           nfForm.appendChild(inp)
           var mk = el('button', 'btn-primary dir-mk', T.dirCreate)
           mk.addEventListener('click', function () {
@@ -3022,6 +3026,18 @@
     if (!chat || !chat.jump) return
     var on = chat.stick === false && gapToBottom(chat.box) > 160
     chat.jump.classList.toggle('on', on)
+    positionJump()
+  }
+  // The jump button is fixed above the composer; its height changes with
+  // attachments and multi-line drafts, so the old fixed 102px could overlap
+  // the input row. Re-anchor to the real composer top after every growth.
+  function positionJump() {
+    if (!chat || !chat.jump) return
+    var composer = document.querySelector('.composer')
+    if (!composer) { chat.jump.style.bottom = '102px'; return }
+    var top = composer.getBoundingClientRect().top
+    var bottom = document.documentElement.clientHeight - Math.round(top) + 8
+    chat.jump.style.bottom = (top > 0 && isFinite(bottom) ? bottom : 102) + 'px'
   }
   function onChatScroll() {
     if (!chat || !chat.box) return
@@ -3771,6 +3787,24 @@
   /** @type {any} */
   var modalStack = [] // open shells; the last entry is the interactive one
 
+  // Bottom sheets are fixed to the layout viewport by default; with the soft
+  // keyboard open that can put their bottom actions behind it. Re-anchor the
+  // mask to the visual viewport and cap the sheet's height while it is open.
+  /** @param {any} shell */
+  function fitModalToViewport(shell) {
+    if (!shell || !shell.mask) return
+    var vv = window.visualViewport
+    var h = vv && isFinite(vv.height) ? vv.height : window.innerHeight
+    var top = vv && isFinite(vv.offsetTop) ? vv.offsetTop : 0
+    if (!isFinite(h) || h <= 0) return
+    shell.mask.style.top = Math.round(top) + 'px'
+    shell.mask.style.height = Math.round(h) + 'px'
+    shell.mask.style.bottom = 'auto'
+    if (shell.box && shell.box.classList && shell.box.classList.contains('sheet')) {
+      shell.box.style.maxHeight = Math.max(240, Math.round(h * 0.72)) + 'px'
+    }
+  }
+
   /** @param {any} opts { label: string, confirm: bool, maskClose: bool, onClose: fn, onEscape: fn } */
   function openModalShell(/** @type {any} */ opts) {
     var prevFocus = document.activeElement
@@ -3806,7 +3840,8 @@
     // panel content could.
     if (opts.label) box.setAttribute('aria-label', asString(opts.label))
     box.tabIndex = -1
-    var shell = { mask: mask, box: box, content: content, prevFocus: prevFocus, onClose: opts.onClose || null, onEscape: opts.onEscape || null }
+    /** @type {any} */
+    var shell = { mask: mask, box: box, content: content, prevFocus: prevFocus, onClose: opts.onClose || null, onEscape: opts.onEscape || null, viewportListener: null }
     // O1: the grabber strip is a drag-to-dismiss handle; it closes through
     // the same semantics as the ✕ button and the mask tap (custom onClose
     // first, plain unmount otherwise).
@@ -3825,6 +3860,13 @@
     syncModalInert()
     mask.appendChild(box)
     document.body.appendChild(mask)
+    fitModalToViewport(shell)
+    shell.viewportListener = function () { fitModalToViewport(shell) }
+    if (window.visualViewport && typeof window.visualViewport.addEventListener === 'function') {
+      window.visualViewport.addEventListener('resize', shell.viewportListener)
+      window.visualViewport.addEventListener('scroll', shell.viewportListener)
+    }
+    window.addEventListener('resize', shell.viewportListener)
     // Bring keyboard/AT focus into the dialog; the panel is not a text
     // field so this does not pop the soft keyboard.
     setTimeout(function () {
@@ -3840,6 +3882,13 @@
     if (idx < 0) { mask.remove(); return } // defensive: not a shell
     var shell = modalStack[idx]
     modalStack.splice(idx, 1)
+    if (shell.viewportListener) {
+      if (window.visualViewport && typeof window.visualViewport.removeEventListener === 'function') {
+        window.visualViewport.removeEventListener('resize', shell.viewportListener)
+        window.visualViewport.removeEventListener('scroll', shell.viewportListener)
+      }
+      window.removeEventListener('resize', shell.viewportListener)
+    }
     shell.mask.remove()
     // Un-inert BEFORE returning focus: focusing into a subtree that is
     // still inert is silently ignored.
@@ -4035,6 +4084,7 @@
     var input = el('textarea', 'c-input')
     input.rows = 1
     input.placeholder = T.placeholder
+    input.setAttribute('aria-label', T.placeholder)
     // 草稿按会话留在内存：断线重连会整页重建，输入到一半的文字不能丢。
     input.value = state.drafts[sessionId] || ''
     if (input.value) autoGrowInput(input)
@@ -4042,6 +4092,7 @@
       state.drafts[sessionId] = input.value
       autoGrowInput(input)
       paintComposer()
+      positionJump()
     })
 
     var sendBtn = el('button', 'c-send', '↑')
@@ -4235,6 +4286,7 @@
       chip.appendChild(el('span', 'c-chip-name', T.uploading + ' ' + asString(up.name || 'attachment')))
       row.appendChild(chip)
     }
+    positionJump()
   }
 
   function openAttachSheet(/** @type {any} */ sessionId) {
@@ -4319,28 +4371,50 @@
   }
 
   function openDownloadSheet(/** @type {any} */ sessionId) {
+    // 先开一个 loading 面板：列表请求在弱网下可能等满 60 秒，用户点“下载”
+    // 后不能只看到面板消失。回包只允许写回仍然属于这次请求的同一面板。
+    var sheet = openSheet(function (/** @type {any} */ s) {
+      s.appendChild(el('div', 'sheet-empty', T.loading))
+    }, T.download)
+    var stillCurrent = function () {
+      return !!sheet && sheet.isConnected && !!sheetEl && sheetEl.contains(sheet)
+    }
     Rpc.rpc('workspaceFiles/list', { workspaceFileScopeId: sessionId, path: '.' })
       .then(function (/** @type {WorkspaceFilesListResult} */ v) {
+        if (!stillCurrent()) return
         // 回包期间用户可能已经离开会话（#39-2）：文件面板只属于这次会话的上下文，
-        // 不在列表页凭空弹出。
-        if (state.view !== 'chat' || !chat || chat.id !== sessionId) return
-        var entries = (v && v.entries) || []
+        // 不在列表页凭空弹出；已经打开的面板也收掉，别把 loading 留在列表上。
+        if (state.view !== 'chat' || !chat || chat.id !== sessionId) { closeSheet(); return }
+        var entries = Array.isArray(v && v.entries) ? v.entries : []
         var files = entries.filter(function (/** @type {any} */ e) { return e && e.type === 'file' })
-        openSheet(function (/** @type {any} */ sheet) {
-          if (!files.length) { sheet.appendChild(el('div', 'sheet-empty', T.noFiles)); return }
-          for (var i = 0; i < files.length; i++) {
-            (function (f) {
-              var it = el('button', 'sheet-item', asString(f.name))
-              it.addEventListener('click', function () {
-                closeSheet()
-                downloadFile(sessionId, f.name)
-              })
-              sheet.appendChild(it)
-            })(files[i])
-          }
-        }, T.download)
+        sheet.textContent = ''
+        if (!files.length) { sheet.appendChild(el('div', 'sheet-empty', T.noFiles)); return }
+        for (var i = 0; i < files.length; i++) {
+          (function (f) {
+            var it = el('button', 'sheet-item', asString(f.name))
+            it.addEventListener('click', function () {
+              closeSheet()
+              downloadFile(sessionId, f.name)
+            })
+            sheet.appendChild(it)
+          })(files[i])
+        }
       })
-      .catch(function (e) { console.error('[wslist]', e); if (!Rpc.isRpcTimeout(e)) toast(T.downloadFail) })
+      .catch(function (e) {
+        console.error('[wslist]', e)
+        if (!stillCurrent()) return
+        if (!Rpc.isRpcTimeout(e)) toast(T.downloadFail)
+        sheet.textContent = ''
+        sheet.appendChild(el('div', 'sheet-empty', T.downloadFail))
+        var retry = el('button', 'btn-primary model-err-retry', T.retry)
+        retry.setAttribute('type', 'button')
+        retry.addEventListener('click', function () {
+          if (!stillCurrent()) return
+          closeSheet()
+          openDownloadSheet(sessionId)
+        })
+        sheet.appendChild(retry)
+      })
   }
 
   function downloadFile(/** @type {any} */ sessionId, /** @type {any} */ name) {
@@ -4521,6 +4595,7 @@
               var active = cur && cur.provider === g.id && cur.model === (m.model || m.id)
               if (active && m.reasoning) curReasoning = m.reasoning
               var it = el('button', 'sheet-item' + (active ? ' active' : ''), asString(label))
+              it.setAttribute('aria-pressed', active ? 'true' : 'false')
               it.addEventListener('click', function () {
                 if (active) { closeSheet(); return } // same model: nothing to change
                 // Model switch without effort: the host resolves the adapter
@@ -4694,6 +4769,7 @@
       b.hidden = n === 0
       var label = T.pending + (n ? ' ' + n : '')
       if (b.textContent !== label) b.textContent = label
+      if (b.getAttribute('aria-label') !== label) b.setAttribute('aria-label', label)
     }
   }
 
@@ -4951,6 +5027,7 @@
         }
         var custom = el('input', 'q-custom')
         custom.placeholder = T.customHint
+        custom.setAttribute('aria-label', T.customHint)
         custom.addEventListener('input', function () {
           picks[q.id].custom = custom.value
           syncSubmitState()
@@ -5139,6 +5216,7 @@
     /** @type {any} */
     var app = document.getElementById('app')
     if (app) app.style.height = Math.round(h) + 'px'
+    positionJump()
   }
   if (window.visualViewport) {
     window.visualViewport.addEventListener('resize', fitViewport)
