@@ -3835,8 +3835,8 @@ test('a dropped mux socket reconnects with backoff and reopens every stream', as
   fresh.emit('sf-s1', { type: 'snapshot', header: { running: false }, cursor: 10, hasMore: false, projections: { values: {} }, records: [] })
   await sleep(30)
   assert.ok(app.document.querySelector('.chat'))
-  // 成功连上过就清零退避计数：再断一次，首次退避回到 800（连续失败才递增，
-  // 见下一条用例）。红灯 10 秒与目录 60 秒的定时器不在其列。
+  // 连接保持健康（按测试缩时的健康时长）后清零退避计数：再断一次首次退避回到
+  // 800（连续短命失败才递增，见下一条用例）。红灯 10 秒与目录 60 秒的定时器不在其列。
   fresh.close()
   await waitFor(() => sockets().length === 3)
   const backoffs = timerLog.filter((ms) => ms === 800 || ms === 1280)
@@ -5422,4 +5422,121 @@ test('a command declaring attachments carries the receipts and error results toa
   assert.deepEqual(call.body.payload.args.submittedAttachments, [{ type: 'file', receiptId: 'rc1' }], 'the declared-attachments command carries the receipt')
   await waitFor(() => toasts.includes('plan rejected'))
   assert.ok(app.document.querySelector('.mtoast').classList.contains('mtoast-error'), 'an error result toasts with the error style')
+})
+
+test('a chat follow snapshot requests the smaller tail window', async (t) => {
+  const app = createApp()
+  t.after(() => app.dom.window.close())
+  await waitFor(() => app.document.querySelectorAll('.srow').length === 3)
+  await openChat(app)
+  const frame = app.ws.sent.find((f) => f.type === 'open' && f.endpoint === 'session/follow')
+  assert.ok(frame, 'follow stream opened')
+  assert.deepEqual(frame.payload.args.request.address, { kind: 'session', sessionId: 's1' })
+  assert.equal(frame.payload.args.request.maxMessages, 20, 'only the recent tail is requested up front')
+})
+
+test('the mux sends protocol-valid keepalive frames and stops after close', async (t) => {
+  const app = createApp({ reconnectMs: 15 })
+  t.after(() => app.dom.window.close())
+  await waitFor(() => app.ws.sent.some((f) => f.type === 'cancel' && f.streamId === '__mobile_keepalive'))
+  const hb = app.ws.sent.find((f) => f.type === 'cancel' && f.streamId === '__mobile_keepalive')
+  assert.deepEqual(Object.keys(hb).sort(), ['streamId', 'type'])
+  app.ws.close()
+  const count = app.ws.sent.length
+  await sleep(60)
+  assert.equal(app.ws.sent.length, count, 'the replaced socket sends no keepalive')
+})
+
+test('a short-lived reconnect keeps the backoff; a healthy connection resets it', async (t) => {
+  const timerLog = []
+  const app = createApp({ reconnectMs: 25, timerLog })
+  t.after(() => app.dom.window.close())
+  const sockets = () => app.window.WebSocket.instances
+  const backoffs = () => timerLog.filter((ms) => ms === 800 || ms === 1280 || ms === 2048)
+  sockets()[0].close()
+  await waitFor(() => sockets().length === 2)
+  sockets()[1].open()
+  sockets()[1].close()
+  await waitFor(() => sockets().length === 3)
+  assert.deepEqual(backoffs(), [800, 1280], 'a connection that dies at once does not reset the backoff')
+  sockets()[2].open()
+  await sleep(80)
+  sockets()[2].close()
+  await waitFor(() => sockets().length === 4)
+  assert.deepEqual(backoffs(), [800, 1280, 800], 'a connection that stayed healthy resets the backoff')
+})
+
+test('an identical reconnect snapshot keeps the existing chat DOM', async (t) => {
+  const app = createApp()
+  t.after(() => app.dom.window.close())
+  await waitFor(() => app.document.querySelectorAll('.srow').length === 3)
+  await openChat(app)
+  const records = [{
+    event: {
+      seq: 1, type: 'user/message', time: Date.now(),
+      data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'hi' }] },
+    },
+  }]
+  emitSnapshot(app, records, 's1', 10)
+  await waitFor(() => app.document.querySelectorAll('.msg.user').length === 1)
+  const chatNode = app.document.querySelector('.chat')
+  const msgNode = app.document.querySelector('.msg.user')
+  emitSnapshot(app, records, 's1', 10)
+  await sleep(40)
+  assert.equal(app.document.querySelector('.chat'), chatNode, 'same snapshot does not rebuild the chat tree')
+  assert.equal(app.document.querySelector('.msg.user'), msgNode)
+  emitSnapshot(app, records, 's1', 11)
+  await waitFor(() => app.document.querySelector('.msg.user') !== msgNode)
+  assert.notEqual(app.document.querySelector('.chat'), chatNode, 'a different snapshot still rebuilds')
+  assert.deepEqual(app.errors, [])
+})
+
+test('a failed turn renders its error message in the chat log', async (t) => {
+  const app = createApp()
+  t.after(() => app.dom.window.close())
+  await waitFor(() => app.document.querySelectorAll('.srow').length === 3)
+  await openChat(app)
+  const now = Date.now()
+  emitSnapshot(app, [
+    {
+      event: {
+        seq: 1, type: 'user/message', time: now,
+        data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'hi' }] },
+      },
+    },
+    {
+      event: {
+        seq: 2, type: 'turn/end', time: now,
+        data: {
+          turn: 1,
+          reason: {
+            kind: 'error',
+            error: { message: '400: {"message":"data: {\\"error\\":{\\"code\\":\\"data_inspection_failed\\",\\"message\\":\\"Input text data may contain inappropriate content.\\"}}","code":400}' },
+          },
+        },
+      },
+    },
+  ], 's1', 10)
+  const notes = () => [...app.document.querySelectorAll('.chatnote-error')]
+  await waitFor(() => notes().length === 1)
+  assert.equal(notes()[0].textContent, 'Request failed: 400 Input text data may contain inappropriate content.')
+  app.ws.emit('sf-s1', {
+    type: 'event',
+    event: { seq: 11, type: 'turn/end', time: now, data: { turn: 2, reason: { kind: 'error', error: {} } } },
+  })
+  await waitFor(() => notes().length === 2)
+  assert.equal(notes()[1].textContent, 'Request failed: Unknown error')
+  app.ws.emit('sf-s1', {
+    type: 'event',
+    event: { seq: 12, type: 'turn/end', time: now, data: { turn: 3, reason: { kind: 'aborted', reason: { kind: 'user' } } } },
+  })
+  await sleep(30)
+  assert.equal(notes().length, 2, 'a user-aborted turn is not reported as an error')
+  app.ws.emit('sf-s1', {
+    type: 'event',
+    event: { seq: 13, type: 'turn/end', time: now, data: { turn: 4, reason: { kind: 'error', error: { message: 'This model is temporarily unavailable.' } } } },
+  })
+  await waitFor(() => notes().length === 3)
+  assert.equal(notes()[2].textContent, 'Request failed: This model is temporarily unavailable.')
+  assert.deepEqual(app.errors, [])
 })

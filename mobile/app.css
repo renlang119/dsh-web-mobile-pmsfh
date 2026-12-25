@@ -797,6 +797,15 @@ details.reasoning[open] summary::before { content: '▾ '; }
   white-space: pre-line;
   line-height: 1.8;
 }
+.chatnote-error {
+  max-width: calc(100% - 28px);
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: rgba(220, 38, 38, 0.08);
+  color: var(--danger-text);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
 /* S10: 运行中且还没有任何助手输出时的一行占位。三点按节奏起伏，
    prefers-reduced-motion 下退化为静态半透明；助手消息落地即整行移除。 */
 .thinking {

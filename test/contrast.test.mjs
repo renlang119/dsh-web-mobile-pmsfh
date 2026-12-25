@@ -61,6 +61,7 @@ function pairsOf(block) {
     ['white on --danger-fill (stop button, danger confirm button)', { rgb: [255, 255, 255], alpha: 1 }, c('--danger-fill').rgb],
     // 错误框的底色是写死的 rgba 而非令牌：直接读 .err 规则，叠在页面底上。
     ['--danger-text on .err background over --bg (error box, retry link)', c('--danger-text'), over(parseColor(declOf(css, '.err', 'background')), c('--bg'))],
+    ['--danger-text on .chatnote-error background over --bg (turn error note)', c('--danger-text'), over(parseColor(declOf(css, '.chatnote-error', 'background')), c('--bg'))],
   ]
 }
 
@@ -69,7 +70,7 @@ for (const [mode, block] of [['light', rootBlock], ['dark', darkBlock]]) {
     const measured = pairsOf(block).map(([label, fg, bg]) => [label, contrast(fg.rgb, bg)])
     const failing = measured.filter(([, ratio]) => ratio < 4.5)
     assert.deepEqual(failing, [], `below 4.5:1: ${failing.map(([l, r]) => `${l} ${r.toFixed(2)}`).join('; ')}`)
-    assert.equal(measured.length, 8)
+    assert.equal(measured.length, 9)
   })
 }
 
@@ -94,7 +95,7 @@ test('filled primary controls use --accent-fill, filled danger controls use --da
 
 // 文字级红的四个使用处钉在 --danger-text 上；上传中的占位 chip 钉在 --text2 上。
 test('danger text sits on --danger-text and the uploading chip on --text2', () => {
-  for (const selector of ['.err', '.err-retry', '.sheet-item.danger', '.cs-perm-risky > div:first-child']) {
+  for (const selector of ['.err', '.err-retry', '.chatnote-error', '.sheet-item.danger', '.cs-perm-risky > div:first-child']) {
     assert.equal(declOf(css, selector, 'color'), 'var(--danger-text)', `${selector} color`)
   }
   assert.equal(declOf(css, '.c-chip-uploading', 'color'), 'var(--text2)')

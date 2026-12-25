@@ -276,6 +276,8 @@ export interface ChatState {
   followError?: { code?: string; message?: string; details?: Record<string, unknown> } | null
   /** 当前会话打不开的原因（归档 / 已不存在 / 一般失败）；置位后重连不再重开 follow。 */
   unavailable?: 'archived' | 'gone' | 'fail' | null
+  /** 最近一次整树渲染所依据的快照签名（游标 + 窗口首尾序号）；重连收到同一快照时跳过重画。 */
+  renderedSnapshotKey?: string | null
   maxSeq: number
   /**
    * #47-1: index of the earliest folded event in `events`. Events below it stay

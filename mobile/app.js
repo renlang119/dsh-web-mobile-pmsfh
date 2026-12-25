@@ -149,6 +149,8 @@
       thinking: '思考过程',
       thinkingLive: '思考中…',
       stopped: '已停止',
+      turnError: '请求出错：',
+      unknownError: '未知错误',
       codeCopy: '复制',
       codeCopied: '已复制',
       codeCopyAria: '复制代码',
@@ -331,6 +333,8 @@
       thinking: 'Thinking',
       thinkingLive: 'Thinking…',
       stopped: 'stopped',
+      turnError: 'Request failed: ',
+      unknownError: 'Unknown error',
       codeCopy: 'Copy',
       codeCopied: 'Copied',
       codeCopyAria: 'Copy code',
@@ -661,6 +665,14 @@
   }
 
   var muxRetry = 0
+  // 空操作帧：协议里 cancel 对未知 streamId 是静默丢弃；网关把「收到任何帧」
+  // 都算对端活跃，慢链路下载大快照时靠它保住 heartbeat 窗口。
+  var MUX_KEEPALIVE_FRAME = '{"type":"cancel","streamId":"__mobile_keepalive"}'
+  var MUX_KEEPALIVE_MS = 1200
+  // 连接稳定存活满这个时长才清零重连退避；短命连接继续递增，避免重连风暴。
+  var MUX_HEALTHY_MS = 10000
+  // 首屏快照只取最近 20 条消息（宿主默认 50），减少弱网首包体积；更早的用「加载更早」。
+  var FOLLOW_MAX_MESSAGES = 20
   var muxOpen = false
   var muxEverOpen = false
   /** @type {'wait' | 'on' | 'bad'} 连接灯状态：连接中 / 已连接 / 连不上 */
@@ -751,7 +763,7 @@
   function openFollow(sessionId) {
     if (followStreamId) closeStream(followStreamId)
     followStreamId = 'sf-' + sessionId
-    openStream(followStreamId, 'session/follow', { request: { address: { kind: 'session', sessionId: sessionId } } })
+    openStream(followStreamId, 'session/follow', { request: { address: { kind: 'session', sessionId: sessionId }, maxMessages: FOLLOW_MAX_MESSAGES } })
   }
   function closeFollow() {
     if (followStreamId) { closeStream(followStreamId); followStreamId = null }
@@ -766,17 +778,39 @@
       ws = new WebSocket(proto + '//' + location.host + '/api/remote.mux')
     } catch (e) { onMuxDown(); scheduleMux(); return }
     muxWs = ws
+    /** @type {any} */
+    var keepaliveTimer = null
+    /** @type {any} */
+    var healthyTimer = null
+    function stopConnTimers() {
+      if (keepaliveTimer) { clearTimeout(keepaliveTimer); keepaliveTimer = null }
+      if (healthyTimer) { clearTimeout(healthyTimer); healthyTimer = null }
+    }
+    function scheduleKeepalive() {
+      keepaliveTimer = setTimeout(function () {
+        keepaliveTimer = null
+        if (ws !== muxWs || ws.readyState !== 1) return
+        try { ws.send(MUX_KEEPALIVE_FRAME) } catch (e) {}
+        scheduleKeepalive()
+      }, MUX_KEEPALIVE_MS)
+    }
     if (connState !== 'on') setConn('wait')
     ws.onopen = function () {
       if (ws !== muxWs) return // 旧 socket 的迟到事件
       var wasDown = muxEverOpen && !muxOpen
-      muxRetry = 0
       muxFails = 0
       downSince = 0
       clearDownTimer()
       setConn('on')
       muxEverOpen = true
       pendingClearOnReady = wasDown
+      // 连接稳定存活满 MUX_HEALTHY_MS 才清零退避；刚开就断的连接继续累计。
+      if (healthyTimer) clearTimeout(healthyTimer)
+      healthyTimer = setTimeout(function () {
+        healthyTimer = null
+        if (ws === muxWs && ws.readyState === 1) muxRetry = 0
+      }, MUX_HEALTHY_MS)
+      scheduleKeepalive()
       // 新连接从头算：全局流的告警去重与 workspace/follow 的一次性重开都按连接计。
       streamWarned = Object.create(null)
       wsStreamRetried = false
@@ -812,6 +846,7 @@
       if (followStreamId && f.streamId === followStreamId) return onFollowFrame(f.value)
     }
     ws.onclose = function () {
+      stopConnTimers()
       if (ws !== muxWs) return
       onMuxDown()
       followStreamId = null
@@ -915,7 +950,13 @@
       if (state.view !== 'chat' || chat.id !== sid) return
       chat.followError = null
       chat.unavailable = null
-      chat.events = mergeSnapshotEvents(chat.events || [], Array.isArray(v.records) ? v.records : [], v.cursor)
+      var incoming = Array.isArray(v.records) ? v.records : []
+      var firstRec = incoming.length ? incoming[0] && incoming[0].event : null
+      var lastRec = incoming.length ? incoming[incoming.length - 1] && incoming[incoming.length - 1].event : null
+      var snapKey = (typeof v.cursor === 'number' ? v.cursor : '') + '|' + incoming.length + '|' +
+        (firstRec && typeof firstRec.seq === 'number' ? firstRec.seq : '') + '|' +
+        (lastRec && typeof lastRec.seq === 'number' ? lastRec.seq : '')
+      chat.events = mergeSnapshotEvents(chat.events || [], incoming, v.cursor)
       chat.cursor = typeof v.cursor === 'number' ? v.cursor : 0
       chat.hasMore = !!v.hasMore
       chat.projections = (v.projections && v.projections.values) || null
@@ -931,7 +972,18 @@
       }
       var headerRunning = runningOfHeader(v.header)
       if (headerRunning !== undefined) chat.running = headerRunning
+      // 重连收到同一份尾部快照（同一游标、同一窗口）时不重画整棵树，
+      // 避免每次重连整页闪一下；实时状态仍照常校正。
+      if (chat.box && chat.renderedSnapshotKey === snapKey) {
+        if (state.titles[sid]) {
+          var h1 = document.querySelector('.hd h1')
+          if (h1) h1.textContent = state.titles[sid]
+        }
+        refreshChatRunning(sid)
+        return
+      }
       onChatSnapshot()
+      chat.renderedSnapshotKey = snapKey
       refreshChatRunning(sid)
       return
     }
@@ -3367,6 +3419,30 @@
   }
 
   // Fold one entry (history {event, view} or live mux frame) into the DOM.
+  function turnErrorText(/** @type {any} */ reason) {
+    var raw = reason && reason.error && reason.error.message
+    if (typeof raw !== 'string' || !raw.trim()) return T.unknownError
+    var text = raw.trim()
+    var status = ''
+    var m = /^(\d{3}):\s*([\s\S]+)$/.exec(text)
+    if (m) { status = m[1]; text = m[2].trim() }
+    for (var i = 0; i < 4; i++) {
+      var parsed = null
+      try { parsed = JSON.parse(text) } catch (e) { break }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) break
+      var next = ''
+      if (parsed.error && typeof parsed.error === 'object' && typeof parsed.error.message === 'string') next = parsed.error.message
+      else if (typeof parsed.message === 'string') next = parsed.message
+      if (!next) break
+      next = next.trim()
+      if (next.indexOf('data:') === 0) next = next.slice(5).trim()
+      if (!next) break
+      text = next
+    }
+    if (text.charAt(0) === '{') return raw.trim()
+    return (status ? status + ' ' : '') + text
+  }
+
   function foldEvent(/** @type {any} */ entry) {
     var ev = entry && entry.event ? entry.event : entry
     if (!ev || !ev.type) return
@@ -3489,6 +3565,12 @@
         break
       }
       case 'turn/end': {
+        var reason = d.reason
+        if (reason && reason.kind === 'error') {
+          var errNote = el('div', 'chatnote chatnote-error', T.turnError + turnErrorText(reason))
+          logAppend(errNote)
+          if (!chat.replaying) maybeScroll(chat.box)
+        }
         if (!chat.replaying) {
           applyChatRunning(false)
           paintComposer()
