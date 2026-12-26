@@ -714,6 +714,26 @@ function stubScrollBox(app, clientHeight = 800) {
 
 const scrollEvt = (app) => new app.window.Event('scroll')
 
+// 可控高度的滚动桩：模拟 content-visibility:auto 的「先按占位计高、真实排版
+// 落地后变高」——height 由用例改，top 与真实浏览器一样夹在 [0, height - client]。
+function stubGrowingScrollBox(app, clientHeight, height) {
+  const proto = app.window.HTMLElement.prototype
+  const isChat = (node) => node.classList && node.classList.contains('chat')
+  const st = {
+    height,
+    top: 0,
+    setHeight(v) { st.height = v },
+  }
+  Object.defineProperty(proto, 'clientHeight', { configurable: true, get() { return isChat(this) ? clientHeight : 0 } })
+  Object.defineProperty(proto, 'scrollHeight', { configurable: true, get() { return isChat(this) ? st.height : 0 } })
+  Object.defineProperty(proto, 'scrollTop', {
+    configurable: true,
+    get() { return isChat(this) ? st.top : 0 },
+    set(v) { if (isChat(this)) st.top = Math.max(0, Math.min(v, st.height - clientHeight)) },
+  })
+  return st
+}
+
 test('a long history folds only the tail window on first paint', async (t) => {
   const app = createApp()
   t.after(() => app.dom.window.close())
@@ -990,6 +1010,116 @@ test('font-size changes keep a bottom-stuck view pinned and never drag history b
   app.document.querySelector('.chat').dispatchEvent(scrollEvt(app))
   app.document.querySelector('.sheet .fs-step-btn[data-step="-1"]').click()
   assert.equal(state.top, 2000, 'an unpinned view is left alone')
+  assert.deepEqual(app.errors, [])
+})
+
+// content-visibility:auto 下没排版过的消息按 64px 占位，scrollHeight 在真实
+// 高度落地前偏小；设过一次 scrollTop 后浏览器不会再补滚动事件。这几条钉住
+// 「布局稳定后再贴一次底」：重建与实时追加两条路径都要回到真实底部，且不能
+// 把上滑读历史的视口拉回来。
+test('a snapshot whose messages lay out taller than their placeholder still lands on the true bottom', async (t) => {
+  const app = createApp()
+  t.after(() => app.dom.window.close())
+  await waitFor(() => app.document.querySelectorAll('.srow').length === 3)
+  await openChat(app)
+  const st = stubGrowingScrollBox(app, 700, 1000)
+  emitSnapshot(app, msgRecords(1, 20), 's1', 20)
+  await waitFor(() => app.document.querySelectorAll('.msg').length === 20)
+  assert.equal(st.top, 300, 'the first pass pins against the placeholder height')
+  st.setHeight(3200)
+  await sleep(150)
+  assert.equal(st.top, 2500, 'the view re-pins to the real bottom once layout settles')
+  assert.deepEqual(app.errors, [])
+})
+
+test('a live reply taller than its placeholder is followed to its end instead of staying at the sent message', async (t) => {
+  const app = createApp()
+  t.after(() => app.dom.window.close())
+  await waitFor(() => app.document.querySelectorAll('.srow').length === 3)
+  await openChat(app)
+  const st = stubGrowingScrollBox(app, 700, 900)
+  emitSnapshot(app, msgRecords(1, 19), 's1', 19)
+  await waitFor(() => app.document.querySelectorAll('.msg').length === 19)
+  await sleep(150) // 首屏的复查窗口走完，模拟用户正停在底部看回复
+  assert.equal(st.top, 200)
+  // 新回复先按占位高度记一笔，随后真实排版撑高。
+  st.setHeight(900 + 64)
+  app.ws.emit('sf-s1', {
+    type: 'event',
+    event: {
+      seq: 20, type: 'assistant/message', time: Date.now(),
+      data: { turn: 10, step: 1, message: { content: [{ type: 'text', text: 'a20' }] } },
+    },
+  })
+  await waitFor(() => app.document.querySelectorAll('.msg').length === 20)
+  assert.equal(st.top, 264, 'the first pass only knows the placeholder')
+  st.setHeight(3400)
+  await sleep(150)
+  assert.equal(st.top, 2700, 'the view catches up with the real height of the reply')
+  assert.deepEqual(app.errors, [])
+})
+
+test('a view scrolled up to read history is not dragged to the bottom when layout grows', async (t) => {
+  const app = createApp()
+  t.after(() => app.dom.window.close())
+  await waitFor(() => app.document.querySelectorAll('.srow').length === 3)
+  await openChat(app)
+  const st = stubGrowingScrollBox(app, 700, 1400)
+  emitSnapshot(app, msgRecords(1, 19), 's1', 19)
+  await waitFor(() => app.document.querySelectorAll('.msg').length === 19)
+  await sleep(220) // 程序滚动的忽略窗口过期后再摆视口
+  st.top = 0
+  app.document.querySelector('.chat').dispatchEvent(scrollEvt(app))
+  st.setHeight(1400 + 64)
+  app.ws.emit('sf-s1', {
+    type: 'event',
+    event: {
+      seq: 20, type: 'assistant/message', time: Date.now(),
+      data: { turn: 10, step: 1, message: { content: [{ type: 'text', text: 'a20' }] } },
+    },
+  })
+  await waitFor(() => app.document.querySelectorAll('.msg').length === 20)
+  st.setHeight(3600)
+  await sleep(150)
+  assert.equal(st.top, 0, 'an unpinned view stays where the reader left it')
+  assert.deepEqual(app.errors, [])
+})
+
+test('a late layout change observed on the log re-pins only a bottom-stuck view', async (t) => {
+  const app = createApp()
+  t.after(() => app.dom.window.close())
+  const observers = []
+  class FakeResizeObserver {
+    constructor(cb) { this.cb = cb; this.targets = []; observers.push(this) }
+    observe(el) { this.targets.push(el) }
+    disconnect() { this.targets = [] }
+  }
+  app.window.ResizeObserver = FakeResizeObserver
+  await waitFor(() => app.document.querySelectorAll('.srow').length === 3)
+  await openChat(app)
+  const st = stubGrowingScrollBox(app, 700, 900)
+  emitSnapshot(app, msgRecords(1, 4), 's1', 4)
+  await waitFor(() => app.document.querySelector('.chat-log'))
+  assert.equal(observers.length, 1, 'one observer is shared by rebuilds')
+  assert.equal(observers[0].targets.length, 1)
+  assert.equal(observers[0].targets[0], app.document.querySelector('.chat-log'))
+  await sleep(220)
+  // 字体 / 图片 / content-visibility 在复查窗口之外把内容撑高：观察者补一次贴底。
+  st.setHeight(2000)
+  observers[0].cb([])
+  assert.equal(st.top, 1300, 'a taller layout re-pins a bottom-stuck view')
+  // 用户上滑读历史后，同样的高度变化不应把视口拉回底部。
+  await sleep(220)
+  st.top = 100
+  app.document.querySelector('.chat').dispatchEvent(scrollEvt(app))
+  st.setHeight(2600)
+  observers[0].cb([])
+  assert.equal(st.top, 100, 'an unpinned view is left alone')
+  // 重建换了新的日志节点：同一个观察者改盯新节点。
+  emitSnapshot(app, msgRecords(1, 4), 's1', 5)
+  await waitFor(() => app.document.querySelectorAll('.msg').length === 4)
+  assert.equal(observers.length, 1)
+  assert.equal(observers[0].targets[0], app.document.querySelector('.chat-log'))
   assert.deepEqual(app.errors, [])
 })
 

@@ -3178,17 +3178,61 @@
       return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches)
     } catch (/** @type {any} */ e) { return false }
   }
+  // 贴底后的布局稳定复查：content-visibility:auto 的消息在真正滚进视口前按
+  // contain-intrinsic-size（64px）占位计高，刚追加或刚重画时 scrollHeight 偏小；
+  // 设过一次 scrollTop 后浏览器不会因为内容变高再补滚动事件，所以由这里逐帧
+  // 复查高度，直到连续几帧不变；用户上滑把 stick 置假就立刻收手。
+  var PIN_STABLE_FRAMES = 4
+  var PIN_MAX_FRAMES = 120
+  /** @type {number} */
+  var pinSeq = 0
+  /** @param {any} box */
+  function settleBottom(box) {
+    var seq = ++pinSeq
+    var lastH = -1
+    var stable = 0
+    var frames = 0
+    function step() {
+      if (seq !== pinSeq) return
+      if (!chat || chat.box !== box || chat.stick === false) return
+      var h = box.scrollHeight
+      if (h !== lastH) {
+        lastH = h
+        stable = 0
+        chat.ignoreScrollUntil = Date.now() + 180
+        box.scrollTop = h
+      } else {
+        stable++
+      }
+      frames++
+      if (stable < PIN_STABLE_FRAMES && frames < PIN_MAX_FRAMES) requestAnimationFrame(step)
+    }
+    requestAnimationFrame(step)
+  }
+  /** @type {any} */
+  var chatLogObserver = null
+  // content-visibility 的排版（以及晚到的字体、图片）会让高度在复查窗口之外又变；
+  // 挂 ResizeObserver 兜底：高度一变，只要还处于贴底意图就重新贴底；用户上滑后
+  // stick=false 不打扰。（jsdom 没有 ResizeObserver，按能力检测跳过。）
+  /** @param {any} log */
+  function observeChatLog(log) {
+    if (typeof ResizeObserver !== 'function') return
+    if (!chatLogObserver) {
+      chatLogObserver = new ResizeObserver(function () {
+        if (!chat || !chat.box || chat.stick === false) return
+        scrollBottom(chat.box)
+      })
+    }
+    chatLogObserver.disconnect()
+    chatLogObserver.observe(log)
+  }
   /** @param {any} box @param {any} [smooth] */
   function scrollBottom(box, smooth) {
     if (!box) return
     if (chat) chat.ignoreScrollUntil = Date.now() + 180
     if (smooth && !prefersReducedMotion() && box.scrollTo) box.scrollTo({ top: box.scrollHeight, behavior: 'smooth' })
     else box.scrollTop = box.scrollHeight
-    // Content can keep growing for a frame (fonts, images); re-pin once.
-    requestAnimationFrame(function () {
-      if (!chat || chat.box !== box || chat.stick === false) return
-      box.scrollTop = box.scrollHeight
-    })
+    settleBottom(box)
   }
   function maybeScroll(/** @type {any} */ box) {
     if (!box || !chat || chat.stick === false) return
@@ -3860,6 +3904,7 @@
     chat.log.setAttribute('role', 'log')
     chat.log.setAttribute('aria-live', 'off')
     chat.box.appendChild(chat.log)
+    observeChatLog(chat.log)
     chat.box.addEventListener('scroll', onChatScroll, { passive: true })
     chat.box.addEventListener('click', onChatClick)
     app.appendChild(chat.box)
